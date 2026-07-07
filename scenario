@@ -1,0 +1,47 @@
+Entities:
+    User
+    Document
+    Topic
+    Chunk
+    Summary
+    userQuestion
+    Quiz
+    QuizResult
+    Flashcard
+
+plan:
+    Upload PDF
+        ↓
+    Extract text
+        ↓
+    Split into chunks
+        ↓
+    Generate summaries
+        ↓
+    Generate quiz
+        ↓
+    Check answers
+        ↓
+    Generate flashcards
+
+
+services:
+    DocumentService
+            ↓
+    TextExtractionService
+            ↓
+    ChunkService
+            ↓
+    SummaryService
+            ↓
+    QuizService
+            ↓
+    FlashcardService
+
+
+Document:
+    id: идентификация документа
+    filename: найти по названию, отображение пользователю
+    page_count
+    status: контроль выполнения
+    uploaded_at: для поиска, сортировка, история загрузок, удаление по истечение времени
