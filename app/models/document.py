@@ -11,13 +11,34 @@ class Status(Enum):
 
 @dataclass
 class Document:
+    """
+    :arg\n
+    id: uuid\n
+    filename: str\n
+    status: Status()\n
+    uploaded_at: datetime\n
+    file_path: str
+    """
     id: uuid
     filename: str
     status: Status
     uploaded_at: datetime
-    page_count: int
     file_path: str
 
-
-
-
+@dataclass
+class DocumentContent:
+    """
+        :arg\n
+        id: uuid\n
+        raw: str\n
+        pages: list\n
+        clean: str\n
+        page_count: int\n
+        file_path: str
+        """
+    id: uuid
+    raw: str
+    pages: list
+    clean: str
+    page_count: int
+    file_path: str
