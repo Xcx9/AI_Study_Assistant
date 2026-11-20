@@ -2,7 +2,6 @@ from app.models.document import *
 
 class DocumentRepository:
     def __init__(self):
-        self.keys = ['id']
         self.docs = {}
         self.docs_content = {}
 
@@ -10,27 +9,34 @@ class DocumentRepository:
         if file_id in self.docs.keys(): return True
         else: raise Exception("Document doesn't exist in DB")
 
-    def add(self, doc: Document | DocumentContent):
-        if doc.id in self.docs.keys(): raise Exception("Id already in DB")
-        if type(doc) == Document: self.docs[doc.id] = doc
-        if type(doc) == DocumentContent: self.docs_content[doc.id] = doc
+    def add(self, doc: Document | DocumentContent) -> None:
+        if isinstance(doc, Document):
+            storage = self.docs
+        elif isinstance(doc, DocumentContent):
+            storage = self.docs_content
+        else:
+            raise TypeError("Expected Document or DocumentContent")
 
-    def delete(self, document):
-        self.check_existence(document)
-        del self.docs[document.id]
-        del self.docs_content[document.id]
+        if doc.id in storage:
+            raise ValueError("Id already exists")
 
-    def get_document(self, key=id):
-        if key in self.keys:
-            self.check_existence(key)
-            return self.docs[key]
-        else: raise Exception(f"Not developed yet.\nKeys: {self.keys}")
+        storage[doc.id] = doc
 
-    def get_document_content(self, key=id):
-        if key in self.keys:
-            self.check_existence(key)
-            return self.docs_content[key]
-        else: raise Exception(f"Not developed yet.\nKeys: {self.keys}")
+    def delete(self, file_id: UUID) -> None:
+        if file_id not in self.docs:
+            raise KeyError("Document not found")
+        del self.docs[file_id]
+        self.docs_content.pop(file_id, None)
+
+    def get_document(self, file_id: UUID) -> Document:
+        if file_id not in self.docs:
+            raise KeyError("Document not found")
+        return self.docs[file_id]
+
+    def get_document_content(self, file_id: UUID) -> DocumentContent:
+        if file_id not in self.docs_content:
+            raise KeyError("Document content not found")
+        return self.docs_content[file_id]
 
     def get_all_documents(self):
         return self.docs

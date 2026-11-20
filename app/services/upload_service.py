@@ -6,10 +6,10 @@ from app.services.extraction_service import ExtractionService
 from app.services.repositories.document_repository import DocumentRepository
 
 class UploadService:
-    def __init__(self, repository = DocumentRepository(), extraction = ExtractionService(), creator = DocumentCreator()):
-        self.storage_manager = repository
-        self.document_creator = creator
-        self.extraction_manager = extraction
+    def __init__(self, repository=None, extraction=None, creator=None):
+        self.storage_manager = repository if repository is not None else DocumentRepository()
+        self.document_creator = creator if creator is not None else DocumentCreator()
+        self.extraction_manager = extraction if extraction is not None else ExtractionService()
 
 
     def upload(self, file):
@@ -28,7 +28,6 @@ class UploadService:
 
 
     def validate(self, file):
-        # Обращение к функции обратботки, получаем status
         status = 1
         extracted = self.extraction_manager.extract_text(self.file_id, file)
         self.storage_manager.add(extracted)
