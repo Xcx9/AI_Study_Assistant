@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-import uuid
+from uuid import UUID
 
 class Status(Enum):
     READY = 1
@@ -13,13 +13,13 @@ class Status(Enum):
 class Document:
     """
     :arg\n
-    id: uuid\n
+    id: UUID\n
     filename: str\n
     status: Status()\n
     uploaded_at: datetime\n
     file_path: str
     """
-    id: uuid
+    id: UUID
     filename: str
     status: Status
     uploaded_at: datetime
@@ -29,16 +29,16 @@ class Document:
 class DocumentContent:
     """
         :arg\n
-        id: uuid\n
+        id: UUID\n
         raw: str\n
-        pages: list\n
+        pages: list[str]\n
         clean: str\n
         page_count: int\n
         file_path: str
         """
-    id: uuid
+    id: UUID
     raw: str
-    pages: list
+    pages: list[str]
     clean: str
     page_count: int
     file_path: str

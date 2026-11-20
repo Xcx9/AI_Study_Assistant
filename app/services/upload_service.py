@@ -10,13 +10,19 @@ class UploadService:
         self.storage_manager = repository
         self.document_creator = creator
         self.extraction_manager = extraction
-        self.file_id = uuid.uuid4()
+
 
     def upload(self, file):
+        self.file_id = uuid.uuid4()
         status = self.validate(file)
-        if status == "READY":
-            document = self.document_creator.create_document(self.file_id, file, status,
-                                datetime.now(), f"/app/services/repositories/document_repository/{file}")
+        if status == Status.READY:
+            document = self.document_creator.create_document(
+                id=self.file_id,
+                filename=file,
+                status=status,
+                uploaded_at=datetime.now(),
+                file_path=str(file),
+            )
             self.storage_manager.add(document)
         return status
 
