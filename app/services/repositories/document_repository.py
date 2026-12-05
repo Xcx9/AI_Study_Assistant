@@ -1,4 +1,7 @@
+from pathlib import Path
+
 from app.models.document import *
+import psycopg
 
 class DocumentRepository:
     def __init__(self):
@@ -43,3 +46,10 @@ class DocumentRepository:
 
     def get_all_documents_content(self):
         return self.docs_content
+
+    def list_documents(self):
+        with psycopg.connect() as conn:
+            script = Path("database/docs_db.sql").read_text("utf-8")
+            response = conn.execute(script)
+            return response.fetchall()
+
