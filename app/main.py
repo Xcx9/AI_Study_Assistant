@@ -1,18 +1,12 @@
-from app.services.upload_service import UploadService
-from app.services.repositories import document_repository
+from app.services.repositories.document_repository import DocumentRepository
 
 
 def run():
     print("AI Study Assistant started!")
-    repository = document_repository.DocumentRepository()
-    upload_service = UploadService(repository)
-    for path in file_path:
-        upload_service.upload(path)
-    for content in repository.get_all_documents_content().values():
-        print(content)
+    repository = DocumentRepository()
+    for document in repository.list_documents():
+        print(document)
 
 
-if __name__ == '__main__':
-    file_path = ["/home/vladimir/PycharmProjects/AI_Study_Assistant/Аналитик данных _ Data Scientist (Стажер _ Junior).pdf",
-                 "/home/vladimir/PycharmProjects/AI_Study_Assistant/Кузнецов Владимир Николаевич.pdf",]
+if __name__ == "__main__":
     run()
