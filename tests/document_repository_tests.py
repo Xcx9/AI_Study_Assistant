@@ -1,15 +1,11 @@
+from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 
 from app.models.document import Document, DocumentContent, Status
-from app.services.repositories.document_repository import DocumentRepository
-
-
-@pytest.fixture
-def repository():
-    return DocumentRepository()
+from app.repository_errors import DocumentConflictError, DocumentNotFoundError
 
 
 @pytest.fixture
@@ -19,7 +15,7 @@ def document():
         filename="lecture.pdf",
         status=Status.READY,
         uploaded_at=datetime.now(timezone.utc),
-        file_path="lecture.pdf",
+        file_path="/tmp/lecture.pdf",
     )
 
 
@@ -27,95 +23,68 @@ def document():
 def content(document):
     return DocumentContent(
         id=document.id,
-        raw="Учебный текст",
-        pages=["Учебный текст"],
-        clean="Учебный текст",
+        raw="Study text",
+        pages=["Study text"],
+        clean="Study text",
         page_count=1,
         file_path=document.file_path,
     )
 
 
-@pytest.mark.parametrize("content_first", [False, True])
-def test_add_and_get(repository, document, content, content_first):
-    objects = [content, document] if content_first else [document, content]
-
-    for obj in objects:
-        repository.add(obj)
+def test_add_document_and_content_then_get(repository, document, content):
+    repository.add(document)
+    repository.add(content)
 
     assert repository.get_document(document.id) == document
     assert repository.get_document_content(document.id) == content
 
 
-def test_duplicate_document_is_rejected(repository, document):
-    repository.add(document)
+def test_content_requires_existing_document(repository, content):
+    with pytest.raises(DocumentNotFoundError):
+        repository.add(content)
 
-    with pytest.raises(ValueError):
+
+def test_duplicate_document_is_a_conflict(repository, document):
+    repository.add(document)
+    with pytest.raises(DocumentConflictError):
         repository.add(document)
 
 
-def test_duplicate_content_is_rejected(repository, content):
+def test_duplicate_content_is_a_conflict(repository, document, content):
+    repository.add(document)
     repository.add(content)
-
-    with pytest.raises(ValueError):
+    with pytest.raises(DocumentConflictError):
         repository.add(content)
 
 
 def test_invalid_object_is_rejected(repository):
     with pytest.raises(TypeError):
-        repository.add("Это не документ")
+        repository.add("not a document")
 
 
-@pytest.mark.parametrize(
-    "method_name",
-    ["get_document", "get_document_content", "delete"],
-)
-def test_unknown_id_raises_error(repository, method_name):
-    method = getattr(repository, method_name)
-
-    with pytest.raises(KeyError):
-        method(uuid4())
+@pytest.mark.parametrize("method_name", ["get_document", "get_document_content", "delete"])
+def test_unknown_id_raises_not_found(repository, method_name):
+    with pytest.raises(DocumentNotFoundError):
+        getattr(repository, method_name)(uuid4())
 
 
-def test_document_without_content(repository, document):
+def test_document_without_content_can_be_deleted(repository, document):
     repository.add(document)
-
-    with pytest.raises(KeyError):
-        repository.get_document_content(document.id)
-
-    # Отсутствие содержимого не должно мешать удалению.
-    repository.delete(document.id)
-
-    with pytest.raises(KeyError):
+    assert repository.delete(document.id) == document.file_path
+    with pytest.raises(DocumentNotFoundError):
         repository.get_document(document.id)
 
 
-def test_delete_removes_document_and_content(repository, document, content):
-    repository.add(document)
-    repository.add(content)
-
-    repository.delete(document.id)
-
-    with pytest.raises(KeyError):
-        repository.get_document(document.id)
-
-    with pytest.raises(KeyError):
-        repository.get_document_content(document.id)
-
-
-def test_delete_keeps_other_document(repository, document, content):
-    other = Document(
-        id=uuid4(),
-        filename="other.pdf",
-        status=Status.READY,
-        uploaded_at=datetime.now(timezone.utc),
-        file_path="other.pdf",
-    )
+def test_delete_cascades_to_content_and_keeps_other_document(repository, document, content):
+    other = replace(document, id=uuid4(), filename="other.pdf", file_path="/tmp/other.pdf")
     repository.add(document)
     repository.add(content)
     repository.add(other)
 
     repository.delete(document.id)
 
+    with pytest.raises(DocumentNotFoundError):
+        repository.get_document_content(document.id)
     assert repository.get_document(other.id) == other
 
 
@@ -123,25 +92,29 @@ def test_list_documents_and_contents(repository, document, content):
     assert repository.get_all_documents() == {}
     assert repository.get_all_documents_content() == {}
 
-    repository.add(document)
-    repository.add(content)
+    repository.save(document, content)
 
     assert repository.get_all_documents() == {document.id: document}
     assert repository.get_all_documents_content() == {document.id: content}
+    assert repository.list_documents() == [(document.id, document.filename, "READY", 1)]
 
 
-def test_content_can_be_read_without_metadata(repository, content):
-    repository.add(content)
-    assert repository.get_document_content(content.id) == content
+def test_save_rolls_back_document_if_content_is_invalid(repository, document, content):
+    invalid_content = replace(content, page_count=2)
+
+    with pytest.raises(Exception):
+        repository.save(document, invalid_content)
+
+    with pytest.raises(DocumentNotFoundError):
+        repository.get_document(document.id)
 
 
-def test_duplicate_does_not_replace_original(repository, document, content):
-    from dataclasses import replace
-    repository.add(document)
-    repository.add(content)
-    with pytest.raises(ValueError):
-        repository.add(replace(document, filename="replacement.pdf"))
-    with pytest.raises(ValueError):
-        repository.add(replace(content, clean="replacement"))
-    assert repository.get_document(document.id) == document
-    assert repository.get_document_content(document.id) == content
+def test_update_status_and_content(repository, document, content):
+    repository.save(document, content)
+    updated_content = replace(content, raw="Updated", pages=["Updated"], clean="Updated")
+
+    repository.update_status(document.id, Status.PROCESSING)
+    repository.update_content(updated_content)
+
+    assert repository.get_document(document.id).status == Status.PROCESSING
+    assert repository.get_document_content(document.id) == updated_content

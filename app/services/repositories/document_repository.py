@@ -1,26 +1,20 @@
 from pathlib import Path
 from typing import Callable
 from uuid import UUID
-import os
 
 import psycopg
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
+from app.db import connect
 from app.models.document import Document, DocumentContent, Status
+from app.repository_errors import DocumentConflictError, DocumentNotFoundError
 
 
 class DocumentRepository:
-    """PostgreSQL storage for document metadata and extracted content."""
+    """PostgreSQL CRUD for document metadata and extracted text."""
 
     def __init__(self, connection_factory: Callable | None = None):
-        self._connection_factory = connection_factory or self._default_connection
-
-    @staticmethod
-    def _default_connection():
-        """Use DATABASE_URL when set, otherwise standard libpq PG* variables."""
-        database_url = os.getenv("DATABASE_URL")
-        if database_url:
-            return psycopg.connect(database_url)
-        return psycopg.connect()
+        self._connection_factory = connection_factory or connect
 
     def check_existence(self, file_id: UUID) -> bool:
         with self._connection_factory() as conn:
@@ -30,51 +24,89 @@ class DocumentRepository:
             ).fetchone()
         return bool(row[0])
 
-    def add(self, doc: Document | DocumentContent) -> None:
-        """Insert one row. Use save() to persist a document and content atomically."""
-        if isinstance(doc, Document):
-            with self._connection_factory() as conn:
-                conn.execute(
-                    """INSERT INTO documents (id, filename, status, uploaded_at, file_path)
-                       VALUES (%s, %s, %s, %s, %s)""",
-                    (doc.id, doc.filename, doc.status.name, doc.uploaded_at, doc.file_path),
-                )
+    def add(self, item: Document | DocumentContent) -> None:
+        """Insert one row; a Document must exist before its content is inserted."""
+        if isinstance(item, Document):
+            try:
+                with self._connection_factory() as conn:
+                    self._insert_document(conn, item)
+            except UniqueViolation as exc:
+                raise DocumentConflictError(f"Document {item.id} already exists") from exc
             return
-        if isinstance(doc, DocumentContent):
-            with self._connection_factory() as conn:
-                conn.execute(
-                    """INSERT INTO document_contents
-                       (document_id, raw, pages, clean, page_count)
-                       VALUES (%s, %s, %s, %s, %s)""",
-                    (doc.id, doc.raw, doc.pages, doc.clean, doc.page_count),
-                )
+
+        if isinstance(item, DocumentContent):
+            try:
+                with self._connection_factory() as conn:
+                    self._insert_content(conn, item)
+            except UniqueViolation as exc:
+                raise DocumentConflictError(
+                    f"Content for document {item.id} already exists"
+                ) from exc
+            except ForeignKeyViolation as exc:
+                raise DocumentNotFoundError(f"Document {item.id} not found") from exc
             return
+
         raise TypeError("Expected Document or DocumentContent")
 
+    @staticmethod
+    def _insert_document(conn, document: Document) -> None:
+        conn.execute(
+            """INSERT INTO documents (id, filename, status, uploaded_at, file_path)
+               VALUES (%s, %s, %s, %s, %s)""",
+            (document.id, document.filename, document.status.name,
+             document.uploaded_at, document.file_path),
+        )
+
+    @staticmethod
+    def _insert_content(conn, content: DocumentContent) -> None:
+        conn.execute(
+            """INSERT INTO document_contents
+               (document_id, raw, pages, clean, page_count)
+               VALUES (%s, %s, %s, %s, %s)""",
+            (content.id, content.raw, content.pages, content.clean, content.page_count),
+        )
+
     def save(self, document: Document, content: DocumentContent) -> None:
-        """Persist metadata and extracted content in one transaction."""
+        """Insert metadata and content atomically; duplicate IDs are a conflict."""
         if document.id != content.id:
             raise ValueError("Document and content IDs must match")
+        try:
+            with self._connection_factory() as conn:
+                self._insert_document(conn, document)
+                self._insert_content(conn, content)
+        except UniqueViolation as exc:
+            raise DocumentConflictError(f"Document {document.id} already exists") from exc
 
+    def update_status(self, file_id: UUID, status: Status) -> None:
         with self._connection_factory() as conn:
-            conn.execute(
-                """INSERT INTO documents (id, filename, status, uploaded_at, file_path)
-                   VALUES (%s, %s, %s, %s, %s)""",
-                (document.id, document.filename, document.status.name,
-                 document.uploaded_at, document.file_path),
+            result = conn.execute(
+                "UPDATE documents SET status = %s WHERE id = %s",
+                (status.name, file_id),
             )
-            conn.execute(
-                """INSERT INTO document_contents
-                   (document_id, raw, pages, clean, page_count)
-                   VALUES (%s, %s, %s, %s, %s)""",
-                (content.id, content.raw, content.pages, content.clean, content.page_count),
-            )
-
-    def delete(self, file_id: UUID) -> None:
-        with self._connection_factory() as conn:
-            result = conn.execute("DELETE FROM documents WHERE id = %s", (file_id,))
             if result.rowcount == 0:
-                raise KeyError("Document not found")
+                raise DocumentNotFoundError(f"Document {file_id} not found")
+
+    def update_content(self, content: DocumentContent) -> None:
+        """Replace extracted content for an existing document."""
+        with self._connection_factory() as conn:
+            result = conn.execute(
+                """UPDATE document_contents
+                   SET raw = %s, pages = %s, clean = %s, page_count = %s
+                   WHERE document_id = %s""",
+                (content.raw, content.pages, content.clean, content.page_count, content.id),
+            )
+            if result.rowcount == 0:
+                raise DocumentNotFoundError(f"Content for document {content.id} not found")
+
+    def delete(self, file_id: UUID) -> str:
+        """Delete metadata and cascade content; return the managed file path."""
+        with self._connection_factory() as conn:
+            row = conn.execute(
+                "DELETE FROM documents WHERE id = %s RETURNING file_path", (file_id,)
+            ).fetchone()
+        if row is None:
+            raise DocumentNotFoundError(f"Document {file_id} not found")
+        return row[0]
 
     def get_document(self, file_id: UUID) -> Document:
         with self._connection_factory() as conn:
@@ -84,8 +116,11 @@ class DocumentRepository:
                 (file_id,),
             ).fetchone()
         if row is None:
-            raise KeyError("Document not found")
+            raise DocumentNotFoundError(f"Document {file_id} not found")
+        return self._document_from_row(row)
 
+    @staticmethod
+    def _document_from_row(row) -> Document:
         document_id, filename, status_name, uploaded_at, file_path = row
         return Document(
             id=document_id,
@@ -98,16 +133,14 @@ class DocumentRepository:
     def get_document_content(self, file_id: UUID) -> DocumentContent:
         with self._connection_factory() as conn:
             row = conn.execute(
-                """SELECT document_contents.raw, document_contents.pages,
-                          document_contents.clean, document_contents.page_count,
-                          documents.file_path
-                   FROM document_contents
-                   JOIN documents ON documents.id = document_contents.document_id
-                   WHERE document_contents.document_id = %s""",
+                """SELECT c.raw, c.pages, c.clean, c.page_count, d.file_path
+                   FROM document_contents AS c
+                   JOIN documents AS d ON d.id = c.document_id
+                   WHERE c.document_id = %s""",
                 (file_id,),
             ).fetchone()
         if row is None:
-            raise KeyError("Document content not found")
+            raise DocumentNotFoundError(f"Content for document {file_id} not found")
 
         raw, pages, clean, page_count, file_path = row
         return DocumentContent(
@@ -123,25 +156,17 @@ class DocumentRepository:
         with self._connection_factory() as conn:
             rows = conn.execute(
                 """SELECT id, filename, status, uploaded_at, file_path
-                   FROM documents ORDER BY uploaded_at"""
+                   FROM documents ORDER BY uploaded_at, id"""
             ).fetchall()
-        return {
-            row[0]: Document(
-                id=row[0], filename=row[1], status=Status[row[2]],
-                uploaded_at=row[3], file_path=row[4],
-            )
-            for row in rows
-        }
+        return {row[0]: self._document_from_row(row) for row in rows}
 
     def get_all_documents_content(self) -> dict[UUID, DocumentContent]:
         with self._connection_factory() as conn:
             rows = conn.execute(
-                """SELECT document_contents.document_id, document_contents.raw,
-                          document_contents.pages, document_contents.clean,
-                          document_contents.page_count, documents.file_path
-                   FROM document_contents
-                   JOIN documents ON documents.id = document_contents.document_id
-                   ORDER BY documents.uploaded_at"""
+                """SELECT c.document_id, c.raw, c.pages, c.clean, c.page_count, d.file_path
+                   FROM document_contents AS c
+                   JOIN documents AS d ON d.id = c.document_id
+                   ORDER BY d.uploaded_at, d.id"""
             ).fetchall()
         return {
             row[0]: DocumentContent(
@@ -152,6 +177,6 @@ class DocumentRepository:
         }
 
     def list_documents(self) -> list[tuple]:
-        query_path = Path(__file__).resolve().parents[3] / "database" / "docs_db.sql"
+        query_path = Path(__file__).resolve().parents[3] / "database" / "queries" / "list_documents.sql"
         with self._connection_factory() as conn:
             return conn.execute(query_path.read_text(encoding="utf-8")).fetchall()
